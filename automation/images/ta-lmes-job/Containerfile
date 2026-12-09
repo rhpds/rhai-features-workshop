@@ -1,0 +1,8 @@
+
+FROM quay.io/rh-aiservices-bu/ta-lmes-job:custom-v6
+
+USER root
+RUN sed -i 's/^dataset_name: null$/dataset_name: null\ndataset_kwargs:\n  revision: 966cd89545d6b6acfd7638bc708b98261ca58e84/' \
+        /opt/app-root/src/lm_eval/tasks/ifeval/ifeval.yaml \
+ && grep -q '966cd89545d6b6acfd7638bc708b98261ca58e84' /opt/app-root/src/lm_eval/tasks/ifeval/ifeval.yaml
+USER 65532:65532
