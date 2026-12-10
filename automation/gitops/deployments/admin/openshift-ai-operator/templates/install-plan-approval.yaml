@@ -1,0 +1,126 @@
+{{- if eq .Values.operator.installPlanApproval "Manual" }}
+{{- if not .Values.operator.startingCSV }}
+{{- fail "operator.installPlanApproval=Manual requires operator.startingCSV, otherwise nothing approves the first InstallPlan" }}
+{{- end }}
+{{- $ns := .Values.operator.namespace }}
+{{- $name := printf "approve-%s" .Values.operator.name }}
+# Approves the InstallPlan for operator.startingCSV and nothing else.
+# Same sync wave as the Subscription on purpose: ArgoCD reports a Manual
+# Subscription as Progressing until its first InstallPlan is approved, so a
+# later wave would never start.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+rules:
+  - apiGroups: ["operators.coreos.com"]
+    resources: ["installplans"]
+    verbs: ["get", "list", "patch"]
+  - apiGroups: ["operators.coreos.com"]
+    resources: ["subscriptions"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $ns }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-script
+  namespace: {{ $ns }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+data:
+  approve.sh: |
+    #!/bin/bash
+    set -euo pipefail
+    NS={{ $ns | quote }}
+    SUB={{ .Values.operator.name | quote }}
+    CSV={{ .Values.operator.startingCSV | quote }}
+
+    echo "Waiting for the InstallPlan of ${CSV} in ${NS}"
+    while true; do
+      # Operator already installed (re-sync on a running cluster): nothing to do.
+      installed=$(oc get subscription "${SUB}" -n "${NS}" -o jsonpath='{.status.installedCSV}' 2>/dev/null || true)
+      if [ -n "${installed}" ]; then
+        echo "Subscription ${SUB} already has ${installed} installed, nothing to approve"
+        exit 0
+      fi
+      for ip in $(oc get installplan -n "${NS}" -o jsonpath='{range .items[?(@.spec.approved==false)]}{.metadata.name}{"\n"}{end}'); do
+        if oc get installplan "${ip}" -n "${NS}" -o jsonpath='{.spec.clusterServiceVersionNames[*]}' | tr ' ' '\n' | grep -qx "${CSV}"; then
+          oc patch installplan "${ip}" -n "${NS}" --type merge -p '{"spec":{"approved":true}}'
+          echo "Approved InstallPlan ${ip} for ${CSV}"
+          exit 0
+        fi
+      done
+      sleep 5
+    done
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  # CSV in the name: bumping startingCSV creates a new Job instead of patching
+  # the immutable spec of the completed one.
+  name: {{ $name }}-{{ .Values.operator.startingCSV | trimPrefix (printf "%s." .Values.operator.name) | replace "." "-" }}
+  namespace: {{ $ns }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+    argocd.argoproj.io/sync-options: Prune=false
+spec:
+  backoffLimit: 4
+  activeDeadlineSeconds: {{ .Values.approver.activeDeadlineSeconds }}
+  template:
+    spec:
+      serviceAccountName: {{ $name }}
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: approve
+          image: {{ .Values.approver.image }}
+          command: ["/bin/bash", "/scripts/approve.sh"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+      volumes:
+        - name: scripts
+          configMap:
+            name: {{ $name }}-script
+            defaultMode: 0755
+{{- end }}

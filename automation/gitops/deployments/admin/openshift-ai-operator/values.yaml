@@ -11,8 +11,21 @@ operator:
   name: rhods-operator
   source: redhat-operators
   sourceNamespace: openshift-marketplace
-  installPlanApproval: Automatic
+  # Manual + startingCSV pins the release. With Automatic, OLM installs the
+  # startingCSV and then upgrades to the channel head anyway. RHOAI 3.5.5 ships
+  # an OGX that blocks MCP servers on cluster-internal addresses
+  # (svc.cluster.local), which breaks the Playground MCP module, so stay on 3.5.4.
+  installPlanApproval: Manual
   # Pin to a specific CSV, e.g. rhods-operator.3.5.0. Empty tracks the channel.
-  startingCSV: ""
+  # Required when installPlanApproval is Manual.
+  startingCSV: "rhods-operator.3.5.4"
   operatorGroup:
     enabled: true
+
+# With Manual approval OLM also waits for the first InstallPlan, so this Job
+# approves only the InstallPlan for operator.startingCSV. Later upgrades stay
+# pending until someone approves them by hand. Based on
+# jharmison-redhat/openshift-setup charts/install-operators.
+approver:
+  image: image-registry.openshift-image-registry.svc:5000/openshift/cli:latest
+  activeDeadlineSeconds: 1800
