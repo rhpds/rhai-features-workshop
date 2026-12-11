@@ -65,4 +65,37 @@ data:
     fi
 
     echo "Running setup-maas.sh $*"
-    exec ./scripts/setup-maas.sh "$@"
+    ./scripts/setup-maas.sh "$@"
+
+    # setup-maas.sh runs with --skip-verify (verify needs a served model), so it
+    # can finish "successfully" while the gateway cannot reach Authorino and
+    # every MaaS call returns 500. Do not mark the install complete until Kuadrant
+    # is Ready and an authenticated MaaS API call returns 200. Failing here lets
+    # the Job retry (backoffLimit) and keeps the lab from being handed out broken.
+    VERIFY_TIMEOUT="${MAAS_VERIFY_TIMEOUT:-600}"
+    echo "Verifying Kuadrant and MaaS API (timeout ${VERIFY_TIMEOUT}s)"
+    _deadline=$(( $(date +%s) + VERIFY_TIMEOUT ))
+    MAAS_HOST=$(oc get gateway maas-default-gateway -n openshift-ingress \
+      -o jsonpath='{.spec.listeners[?(@.name=="https")].hostname}' 2>/dev/null || true)
+    SA_TOKEN=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)
+    _kuadrant="" _code=""
+    while :; do
+      _kuadrant=$(oc get kuadrant kuadrant -n kuadrant-system \
+        -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
+      if [ "${_kuadrant}" = "True" ] && [ -n "${MAAS_HOST}" ]; then
+        _code=$(curl -sk -m 20 -o /dev/null -w '%{http_code}' \
+          -H "Authorization: Bearer ${SA_TOKEN}" "https://${MAAS_HOST}/maas-api/v1/models" || true)
+        if [ "${_code}" = "200" ]; then
+          echo "MaaS API OK: Kuadrant Ready, GET /maas-api/v1/models returned 200"
+          exit 0
+        fi
+      fi
+      if [ "$(date +%s)" -ge "${_deadline}" ]; then
+        echo "ERROR: MaaS verification failed after ${VERIFY_TIMEOUT}s (Kuadrant Ready=${_kuadrant:-unknown}, host=${MAAS_HOST:-unknown}, maas-api HTTP ${_code:-none})"
+        echo "ERROR: a 500 here usually means the gateway talks plaintext to Authorino (missing maas-default-gateway-authn-ssl EnvoyFilter)"
+        exit 1
+      fi
+      sleep 10
+      [ -n "${MAAS_HOST}" ] || MAAS_HOST=$(oc get gateway maas-default-gateway -n openshift-ingress \
+        -o jsonpath='{.spec.listeners[?(@.name=="https")].hostname}' 2>/dev/null || true)
+    done
