@@ -69,7 +69,13 @@ admin:
     channel: stable-3.5
     # Pin a CSV (e.g. rhods-operator.3.5.0) for a reproducible event; empty
     # tracks the channel.
-    startingCSV: ""
+    # 3.5.5 ships an OGX that blocks MCP servers on svc.cluster.local addresses
+    # (Playground MCP module fails with "requests to private IP addresses are
+    # not allowed"), so stay on 3.5.4.
+    startingCSV: "rhods-operator.3.5.4"
+    # Manual is needed to really pin: with Automatic, OLM upgrades past
+    # startingCSV right away. The chart approves only the startingCSV InstallPlan.
+    installPlanApproval: Manual
   # Red Hat Agent Sandbox operator (wave -5). Provides sandboxes.agents.x-k8s.io,
   # which the OpenShell gateway and sandbox charts (users.openshell) require. It was
   # only ever installed by hand from templates/user/openshell/common.sh, so a fresh
