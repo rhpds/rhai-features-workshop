@@ -24,6 +24,7 @@ spec:
         operator:
           channel: {{ .Values.admin.openshiftAiOperator.channel | quote }}
           startingCSV: {{ .Values.admin.openshiftAiOperator.startingCSV | quote }}
+          installPlanApproval: {{ .Values.admin.openshiftAiOperator.installPlanApproval | default "Automatic" | quote }}
   syncPolicy:
     automated:
       prune: false
